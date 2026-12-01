@@ -93,8 +93,8 @@ else
   exit 1
 fi
 
-echo "[INFO] 启动 Debian 13 重装任务（已注入本机 SSH 公钥）..."
-bash reinstall.sh debian 13 --ssh-key '$pubKeySingleQuoted'
+echo "[INFO] 启动 Debian 13 重装任务（已注入本机 SSH 公钥，用户: root）..."
+bash reinstall.sh debian 13 --username root --ssh-key '$pubKeySingleQuoted'
 echo "[ OK ] 重装镜像准备完成，3 秒后重启进入 Debian 13 安装流程..."
 nohup bash -c 'sleep 3 && reboot' >/dev/null 2>&1 &
 "@
@@ -127,7 +127,8 @@ $online = $false
 $osPretty = ""
 
 while ((Get-Date) -lt $deadline) {
-    $sshArgs = @("-p", "22", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new")
+    # 轮询期间使用 UserKnownHostsFile=NUL，避免把临时 netboot 安装器的主机指纹写入 known_hosts
+    $sshArgs = @("-p", "22", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=NUL")
     if (Test-Path -LiteralPath $privKey) {
         $sshArgs += @("-i", $privKey)
     }

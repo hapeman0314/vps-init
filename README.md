@@ -90,8 +90,9 @@ cd vps-init
    - 写入 `/etc/cloud/cloud.cfg.d/99-disable-ssh-pwauth.cfg` 防止重启被 `cloud-init` 覆盖；
    - 自动停用 Ubuntu 22.10+ / 24.04 的 `ssh.socket` 避免自定义端口失效；
    - 重启前执行 `sshd -t` 与 `sshd -T` 校验最终生效配置。
-5. **BBR + TCP 调优**：
-   - 写入 `/etc/sysctl.d/zzz-99-tcp-tuning.conf`（`fq + bbr`、32MB 缓冲、`tcp_mtu_probing`、`tcp_fastopen`、`ip_forward=1` 等）。
+5. **BBR + 按内存自适应 TCP 调优**：
+   - 写入 `/etc/sysctl.d/zzz-99-tcp-tuning.conf`（`fq + bbr`、`tcp_mtu_probing`、`tcp_fastopen`、`ip_forward=1` 等）；
+   - 按物理内存自动匹配 `rmem/wmem` 上限与连接队列（≤512MB → 8MB/2048，1GB → 16MB/4096，2GB → 32MB/8192，≥4GB → 64MB/16384）。
 6. **Docker 与 PasarGuard Node**：
    - 安装 Docker Engine 与 Compose 插件，配置日志轮转（`max-size: 20m, max-file: 3`）；
    - 在 `/var/lib/pg-node/certs/` 生成 10 年自签 ECDSA 证书（SAN 含节点 IP + `localhost` + 可选域名）与随机 UUID `API_KEY`；

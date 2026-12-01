@@ -157,25 +157,35 @@ try {
     $localEnv = Join-Path $tmpLocal "run.env"
     [System.IO.File]::WriteAllText($localEnv, ($envLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
-    # 4. 上传到远端临时目录并执行
+    # 4. 上传到远端临时目录并执行（加超时与心跳，防止跨境网络丢包导致无限卡死）
     $remoteDir = "/tmp/vps-init-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 12)
     $target = "${InitUser}@${HostIp}"
+    $privKey = $PubKeyPath -replace '\.pub$', ''
+    $commonSshOpts = @(
+        "-o", "ConnectTimeout=15",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "StrictHostKeyChecking=accept-new"
+    )
+    if (Test-Path -LiteralPath $privKey) {
+        $commonSshOpts += @("-i", $privKey)
+    }
 
     Write-Host "[1/3] 上传初始化脚本与本机公钥 ($PubKeyPath) 到 ${target}:${InitPort} ..." -ForegroundColor Cyan
-    & ssh -p $InitPort -o StrictHostKeyChecking=accept-new $target "mkdir -p '$remoteDir' && chmod 700 '$remoteDir'"
+    & ssh -p $InitPort @commonSshOpts $target "mkdir -p '$remoteDir' && chmod 700 '$remoteDir'"
     if ($LASTEXITCODE -ne 0) { throw "SSH 连接失败，请检查初始 IP/端口/认证方式。" }
 
-    & scp -P $InitPort -o StrictHostKeyChecking=accept-new $localScriptLf $localPubKey $localEnv "${target}:${remoteDir}/"
+    & scp -P $InitPort @commonSshOpts $localScriptLf $localPubKey $localEnv "${target}:${remoteDir}/"
     if ($LASTEXITCODE -ne 0) { throw "SCP 上传失败。" }
 
     Write-Host "[2/3] 在远端执行初始化脚本（结束后自动清除含密码的临时文件）..." -ForegroundColor Cyan
-    $remoteCmd = "chmod 600 '$remoteDir/run.env' && trap 'rm -rf ""$remoteDir""' EXIT && bash '$remoteDir/vps-init.sh' --env-file '$remoteDir/run.env' --ssh-pubkey-file '$remoteDir/user.pub'"
-    & ssh -t -p $InitPort -o StrictHostKeyChecking=accept-new $target $remoteCmd
+    $sudoPrefix = if ($InitUser -ne "root") { "sudo " } else { "" }
+    $remoteCmd = "chmod 600 '$remoteDir/run.env' && trap '${sudoPrefix}rm -rf ""$remoteDir""' EXIT && ${sudoPrefix}bash '$remoteDir/vps-init.sh' --env-file '$remoteDir/run.env' --ssh-pubkey-file '$remoteDir/user.pub'"
+    & ssh -t -p $InitPort @commonSshOpts $target $remoteCmd
     if ($LASTEXITCODE -ne 0) { throw "远端 vps-init.sh 执行失败（退出码 $LASTEXITCODE）。" }
 
     # 5. 验证新端口 + 私钥登录 + sudo 免密
     Write-Host "[3/3] 实测新端口私钥登录及 sudo 免密: ssh -p ${effectivePort} ${effectiveUser}@${HostIp} ..." -ForegroundColor Cyan
-    $privKey = $PubKeyPath -replace '\.pub$', ''
     $sshVerifyArgs = @("-p", "$effectivePort", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new")
     if (Test-Path -LiteralPath $privKey) {
         $sshVerifyArgs += @("-i", $privKey)

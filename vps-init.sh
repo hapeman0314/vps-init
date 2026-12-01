@@ -428,13 +428,37 @@ EOF
   fi
 }
 
-# ---------- 6. 开启 BBR + TCP 调优 ----------
+# ---------- 6. 开启 BBR + 按内存自适应 TCP 调优 ----------
 setup_bbr_and_tcp_tuning() {
-  log_info "配置 BBR 与 TCP 内核参数调优..."
+  log_info "配置 BBR 与按内存自适应 TCP 内核参数调优..."
   modprobe tcp_bbr 2>/dev/null || true
 
-  cat > /etc/sysctl.d/zzz-99-tcp-tuning.conf <<'EOF'
-# Managed by vps-init.sh (BBR + High-throughput Proxy TCP Tuning)
+  local mem_mb buf_def buf_max backlog tier_label
+  mem_mb="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
+  if (( mem_mb <= 640 )); then
+    tier_label="<=512MB"
+    buf_def=131072      # 128 KB
+    buf_max=8388608     # 8 MB
+    backlog=2048
+  elif (( mem_mb <= 1536 )); then
+    tier_label="1GB"
+    buf_def=262144      # 256 KB
+    buf_max=16777216    # 16 MB
+    backlog=4096
+  elif (( mem_mb <= 3584 )); then
+    tier_label="2GB"
+    buf_def=262144      # 256 KB
+    buf_max=33554432    # 32 MB
+    backlog=8192
+  else
+    tier_label=">=4GB"
+    buf_def=262144      # 256 KB
+    buf_max=67108864    # 64 MB
+    backlog=16384
+  fi
+
+  cat > /etc/sysctl.d/zzz-99-tcp-tuning.conf <<EOF
+# Managed by vps-init.sh (BBR + Adaptive TCP Tuning | Mem=${mem_mb}MB, Tier=${tier_label})
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_slow_start_after_idle = 0
@@ -445,15 +469,15 @@ net.ipv4.tcp_fin_timeout = 15
 net.ipv4.tcp_keepalive_time = 600
 net.ipv4.tcp_keepalive_intvl = 30
 net.ipv4.tcp_keepalive_probes = 3
-net.core.rmem_default = 262144
-net.core.wmem_default = 262144
-net.core.rmem_max = 33554432
-net.core.wmem_max = 33554432
-net.ipv4.tcp_rmem = 4096 262144 33554432
-net.ipv4.tcp_wmem = 4096 262144 33554432
+net.core.rmem_default = ${buf_def}
+net.core.wmem_default = ${buf_def}
+net.core.rmem_max = ${buf_max}
+net.core.wmem_max = ${buf_max}
+net.ipv4.tcp_rmem = 4096 ${buf_def} ${buf_max}
+net.ipv4.tcp_wmem = 4096 ${buf_def} ${buf_max}
 net.ipv4.tcp_notsent_lowat = 131072
-net.core.netdev_max_backlog = 8192
-net.core.somaxconn = 8192
+net.core.netdev_max_backlog = ${backlog}
+net.core.somaxconn = ${backlog}
 net.ipv4.ip_forward = 1
 EOF
 
@@ -462,7 +486,7 @@ EOF
   cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
   qdisc="$(sysctl -n net.core.default_qdisc 2>/dev/null || true)"
   if [[ "$cc" == "bbr" ]]; then
-    log_ok "BBR 与 TCP 调优已生效 (congestion_control=${cc}, qdisc=${qdisc})"
+    log_ok "BBR 与 TCP 调优已生效 (congestion_control=${cc}, qdisc=${qdisc}, mem=${mem_mb}MB -> tier=${tier_label}, max_buf=$((buf_max / 1048576))MB, backlog=${backlog})"
   else
     log_warn "当前内核拥塞控制为 ${cc}（未启用 bbr，可能是 OpenVZ/LXC 容器内核限制）"
   fi
@@ -605,19 +629,7 @@ register_node_in_panel() {
   log_info "登录 PasarGuard 面板 (${base}) 并注册节点 ${NODE_NAME} (${NODE_IP})..."
   panel_login
 
-  # 幂等检查：若同名或同 IP 节点已存在则跳过重复创建
-  local existing_id
-  existing_id="$(curl -fsS --max-time 15 "${base}/api/nodes" \
-    -H "Authorization: Bearer ${PANEL_TOKEN}" \
-    | jq -r --arg name "$NODE_NAME" --arg addr "$NODE_IP" \
-        '.nodes[]? | select(.name == $name or .address == $addr) | .id' | head -n 1)"
-
-  if [[ -n "$existing_id" ]]; then
-    log_warn "面板中已存在匹配节点 (id=${existing_id}, name=${NODE_NAME} 或 address=${NODE_IP})，跳过重复创建。"
-    return
-  fi
-
-  local cert_pem payload resp http_code body
+  local cert_pem payload resp http_code body node_id
   cert_pem="$(cat "$PG_CERT_PATH")"
   payload="$(jq -n \
     --arg name "$NODE_NAME" \
@@ -641,26 +653,53 @@ register_node_in_panel() {
       api_key: $api_key
     }')"
 
-  resp="$(curl -sS --max-time 20 -w '\n%{http_code}' -X POST "${base}/api/node" \
+  # 幂等检查：若同名或同 IP 节点已存在，复用其 ID 并确保证书与 API_KEY 同步
+  local existing_id
+  existing_id="$(curl -fsS --max-time 15 "${base}/api/nodes" \
+    -H "Authorization: Bearer ${PANEL_TOKEN}" \
+    | jq -r --arg name "$NODE_NAME" --arg addr "$NODE_IP" \
+        '.nodes[]? | select(.name == $name or .address == $addr) | .id' | head -n 1)"
+
+  if [[ -n "$existing_id" ]]; then
+    node_id="$existing_id"
+    log_warn "面板中已存在匹配节点 (id=${node_id}, name=${NODE_NAME} 或 address=${NODE_IP})，跳过重复创建并同步证书与 API_KEY..."
+  else
+    resp="$(curl -sS --max-time 20 -w '\n%{http_code}' -X POST "${base}/api/node" \
+      -H "Authorization: Bearer ${PANEL_TOKEN}" \
+      -H "Content-Type: application/json" \
+      -d "$payload")"
+    http_code="$(echo "$resp" | tail -n 1)"
+    body="$(echo "$resp" | sed '$d')"
+
+    if [[ "$http_code" != "200" && "$http_code" != "201" ]]; then
+      die "注册节点失败 (HTTP ${http_code}): ${body}"
+    fi
+    node_id="$(echo "$body" | jq -r '.id // empty')"
+    [[ -n "$node_id" ]] || die "注册节点成功但未返回节点 ID: ${body}"
+    log_ok "节点已添加到 PasarGuard 面板 (id=${node_id}, name=${NODE_NAME})，正在写入节点证书与 API_KEY..."
+  fi
+
+  # PasarGuard POST /api/node 会自动生成占位 server_ca 与 api_key，需通过 PUT 写入节点真实凭据并重连
+  resp="$(curl -sS --max-time 20 -w '\n%{http_code}' -X PUT "${base}/api/node/${node_id}" \
     -H "Authorization: Bearer ${PANEL_TOKEN}" \
     -H "Content-Type: application/json" \
     -d "$payload")"
   http_code="$(echo "$resp" | tail -n 1)"
   body="$(echo "$resp" | sed '$d')"
-
   if [[ "$http_code" != "200" && "$http_code" != "201" ]]; then
-    die "注册节点失败 (HTTP ${http_code}): ${body}"
+    die "更新节点证书与 API_KEY 失败 (HTTP ${http_code}): ${body}"
   fi
 
-  local new_id
-  new_id="$(echo "$body" | jq -r '.id // empty')"
-  log_ok "节点已添加到 PasarGuard 面板 (id=${new_id}, name=${NODE_NAME})，等待 3 秒校验状态..."
+  curl -fsS --max-time 15 -X POST "${base}/api/node/${node_id}/reconnect" \
+    -H "Authorization: Bearer ${PANEL_TOKEN}" >/dev/null 2>&1 || true
+
+  log_info "等待 3 秒校验节点连通状态..."
   sleep 3
 
   local status_line
-  status_line="$(curl -fsS --max-time 15 "${base}/api/nodes" \
+  status_line="$(curl -fsS --max-time 15 "${base}/api/node/${node_id}" \
     -H "Authorization: Bearer ${PANEL_TOKEN}" \
-    | jq -r --arg name "$NODE_NAME" '.nodes[]? | select(.name == $name) | "status=\(.status) xray=\(.xray_version) msg=\(.message)"')"
+    | jq -r '"status=\(.status) xray=\(.xray_version) node=\(.node_version) msg=\(.message)"')"
   log_ok "面板节点状态: ${status_line}"
 }
 
@@ -703,10 +742,12 @@ register_host_in_panel() {
     fi
   fi
 
-  # 幂等检查：同 inbound_tag 下已有同名或同地址的 Host 则跳过
-  local existing_host_id
-  existing_host_id="$(curl -fsS --max-time 15 "${base}/api/hosts" \
-    -H "Authorization: Bearer ${PANEL_TOKEN}" \
+  # 幂等检查：同 inbound_tag 下已有同名或同地址的 Host 则跳过，并计算下一个 priority
+  local hosts_json existing_host_id next_priority
+  hosts_json="$(curl -fsS --max-time 15 "${base}/api/hosts" \
+    -H "Authorization: Bearer ${PANEL_TOKEN}")"
+
+  existing_host_id="$(echo "$hosts_json" \
     | jq -r --arg tag "$inbound_tag" --arg remark "$remark" --arg addr "$address" \
         '.[]? | select(.inbound_tag == $tag and (.remark == $remark or ((.address // []) | index($addr) != null))) | .id' | head -n 1)"
 
@@ -715,6 +756,8 @@ register_host_in_panel() {
     HOST_CREATED_DESC="${remark} -> ${address}:${port} (已存在 id=${existing_host_id})"
     return
   fi
+
+  next_priority="$(echo "$hosts_json" | jq -r '([.[]?.priority // 0] | max // 0) + 1')"
 
   local sni_json payload resp http_code body
   if [[ -n "$sni" ]]; then
@@ -730,6 +773,7 @@ register_host_in_panel() {
     --argjson port "$port" \
     --argjson sni "$sni_json" \
     --arg fingerprint "$HOST_FINGERPRINT" \
+    --argjson priority "$next_priority" \
     '{
       remark: $remark,
       address: [$address],
@@ -745,6 +789,7 @@ register_host_in_panel() {
       is_disabled: false,
       random_user_agent: false,
       use_sni_as_host: false,
+      priority: $priority,
       status: []
     }')"
 
