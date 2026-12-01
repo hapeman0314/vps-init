@@ -1,0 +1,20 @@
+# 显式保留仓库自身规则文件（避免被上层全局忽略规则误忽略）
+!.gitattributes
+
+# 本地敏感配置与凭据（切勿提交）
+.env
+*.env
+!*.env.example
+
+# 密钥与证书
+*.pem
+*.key
+*.pub
+id_ed25519
+id_rsa
+
+# 日志与临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
