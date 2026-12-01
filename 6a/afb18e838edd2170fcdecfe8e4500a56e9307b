@@ -1,0 +1,16 @@
+README.md
+  h_fd85d35ad73d3a 96,99-100
+vps-init.sh
+  h_fd85d35ad73d3a 198-199,557,596-709
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6aafb18e838edd2170fcdecfe8e4500a56e9307b",
+  "prompts": {},
+  "humans": {
+    "h_fd85d35ad73d3a": {
+      "author": "ckyang <ckyang@leqee.com>"
+    }
+  }
+}
