@@ -1,0 +1,26 @@
+.gitattributes
+  h_fd85d35ad73d3a 1-7
+.gitignore
+  h_fd85d35ad73d3a 1-20
+README.md
+  h_fd85d35ad73d3a 1-163
+dd-debian13.ps1
+  h_fd85d35ad73d3a 1-154
+deploy-vps.ps1
+  h_fd85d35ad73d3a 1-212
+vps-init.env.example
+  h_fd85d35ad73d3a 1-35
+vps-init.sh
+  h_fd85d35ad73d3a 1-809
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "66eb75b3b9570a02da1ddcfd76660fc61cb1a848",
+  "prompts": {},
+  "humans": {
+    "h_fd85d35ad73d3a": {
+      "author": "ckyang <ckyang@leqee.com>"
+    }
+  }
+}
