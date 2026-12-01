@@ -1,0 +1,20 @@
+README.md
+  h_fd85d35ad73d3a 93-95
+dd-debian13.ps1
+  h_fd85d35ad73d3a 96-97,130-131
+deploy-vps.ps1
+  h_fd85d35ad73d3a 160,163-172,175,178,182-184
+vps-init.sh
+  h_fd85d35ad73d3a 431,433,436-461,472-477,479-480,489,632,656-683,690,693-696,700,702,745-750,760-761,776,792
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a4d74aba0b0433b5cd450d7ee40f15706fe3e7d",
+  "prompts": {},
+  "humans": {
+    "h_fd85d35ad73d3a": {
+      "author": "ckyang <ckyang@leqee.com>"
+    }
+  }
+}
