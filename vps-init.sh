@@ -195,8 +195,8 @@ preflight() {
     log_ok "系统软件包已更新至最新"
   fi
 
-  log_info "安装基础组件 (curl, jq, openssl, sudo, ufw, systemd-timesyncd)..."
-  apt-get install -y -qq curl ca-certificates gnupg lsb-release openssl jq sudo ufw openssh-server systemd-timesyncd >/dev/null
+  log_info "安装基础组件 (curl, jq, openssl, unzip, sudo, ufw, systemd-timesyncd)..."
+  apt-get install -y -qq curl ca-certificates gnupg lsb-release openssl jq unzip sudo ufw openssh-server systemd-timesyncd >/dev/null
 
   # 开启 NTP 时间同步（VLESS REALITY / TLS 对时间精度敏感）
   timedatectl set-ntp true >/dev/null 2>&1 || true
@@ -554,7 +554,7 @@ EOF
 
   cat > /opt/pg-node/.env <<EOF
 SERVICE_PORT=${NODE_SERVICE_PORT}
-XRAY_API_PORT=${NODE_API_PORT}
+API_PORT=${NODE_API_PORT}
 SERVICE_PROTOCOL=grpc
 API_KEY=${PG_API_KEY}
 SSL_CERT_FILE=${PG_CERT_PATH}
@@ -592,6 +592,120 @@ EOF
     log_ok "PasarGuard Node 已启动并监听端口 ${NODE_SERVICE_PORT}"
   else
     log_warn "未在 20 秒内检测到 ${NODE_SERVICE_PORT} 监听，请检查: docker logs node"
+  fi
+
+  setup_pg_node_service
+}
+
+# ---------- 7b. 安装 pg-node CLI 与 pg-node-service（支持面板在线更新 Xray 核心） ----------
+setup_pg_node_service() {
+  local app_name="pg-node"
+  local app_dir="/opt/${app_name}"
+  local env_file="${app_dir}/.env"
+  local cli_bin="/usr/local/bin/${app_name}"
+  local lib_dir="/usr/local/lib/pasarguard-scripts/lib"
+  local svc_name="${app_name}-service"
+  local svc_bin="/usr/local/bin/${svc_name}"
+  local svc_unit="/etc/systemd/system/${svc_name}.service"
+
+  log_info "安装 pg-node CLI 与 ${svc_name}（监听 ${NODE_API_PORT}，供面板在线升级 Xray 核心）..."
+
+  # 1) 安装 yq (mikefarah/yq，pg-node core-update 依赖) 与 pg-node CLI / 共享脚本库
+  local arch platform yq_arch release_json latest_ver asset_name asset_url
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64)   platform="Linux_x86_64"; yq_arch="amd64" ;;
+    aarch64|arm64)  platform="Linux_arm64";  yq_arch="arm64" ;;
+    armv7l|armv7)   platform="Linux_armv7";  yq_arch="arm" ;;
+    *)
+      log_warn "不支持的架构 ${arch}，跳过 ${svc_name} 安装。"
+      return
+      ;;
+  esac
+
+  if ! command -v yq >/dev/null 2>&1 || ! yq --version 2>&1 | grep -qi 'mikefarah'; then
+    curl -fsSL --max-time 25 "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${yq_arch}" -o /usr/local/bin/yq \
+      && chmod 755 /usr/local/bin/yq \
+      || log_warn "下载 mikefarah/yq 失败，可能影响 pg-node core-update"
+  fi
+
+  mkdir -p "$lib_dir"
+  local tmpd
+  tmpd="$(mktemp -d)"
+  if curl -fsSL --max-time 20 "https://raw.githubusercontent.com/PasarGuard/scripts/main/pg-node.sh" -o "${tmpd}/pg-node.sh"; then
+    sed -i "s|^APP_NAME=.*|APP_NAME=\"${app_name}\"|" "${tmpd}/pg-node.sh"
+    install -m 755 "${tmpd}/pg-node.sh" "$cli_bin"
+    for lib_file in common.sh system.sh docker.sh github.sh; do
+      curl -fsSL --max-time 15 "https://raw.githubusercontent.com/PasarGuard/scripts/main/lib/${lib_file}" -o "${tmpd}/${lib_file}" \
+        && install -m 644 "${tmpd}/${lib_file}" "${lib_dir}/${lib_file}" || true
+    done
+  else
+    log_warn "下载 pg-node.sh 失败，跳过 ${svc_name} 安装（不影响节点正常代理，仅无法从面板一键更新内核）"
+    rm -rf "$tmpd"
+    return
+  fi
+
+  # 2) 下载 PasarGuard/node-serviced 二进制
+  release_json="$(curl -fsSL --max-time 20 "https://api.github.com/repos/PasarGuard/node-serviced/releases/latest" || true)"
+  latest_ver="$(echo "$release_json" | jq -r '.tag_name // empty' | sed 's/^v//')"
+  asset_name="node-serviced_${latest_ver}_${platform}.tar.gz"
+  asset_url="$(echo "$release_json" | jq -r --arg n "$asset_name" '.assets[]? | select(.name == $n) | .browser_download_url' | head -n 1)"
+
+  if [[ -z "$latest_ver" || -z "$asset_url" ]]; then
+    log_warn "无法获取 node-serviced (${platform}) 下载地址，跳过 ${svc_name} 安装。"
+    rm -rf "$tmpd"
+    return
+  fi
+
+  if ! curl -fsSL --max-time 30 "$asset_url" -o "${tmpd}/${asset_name}" \
+    || ! tar -xzf "${tmpd}/${asset_name}" -C "$tmpd" node-serviced; then
+    log_warn "下载或解压 node-serviced 失败，跳过 ${svc_name} 安装。"
+    rm -rf "$tmpd"
+    return
+  fi
+
+  systemctl stop "$svc_name" >/dev/null 2>&1 || true
+  install -m 755 "${tmpd}/node-serviced" "$svc_bin"
+  rm -rf "$tmpd"
+
+  # 3) 配置并启动 systemd 守护进程
+  cat > "$svc_unit" <<EOF
+[Unit]
+Description=PasarGuard Node Service API (${app_name})
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${svc_bin}
+WorkingDirectory=${app_dir}
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=30
+TimeoutStopSec=10
+Environment="ENV_FILE=${env_file}"
+Environment="APP_NAME=${app_name}"
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  systemctl daemon-reload
+  systemctl enable --now "$svc_name" >/dev/null 2>&1
+
+  local svc_ready="false"
+  for _ in $(seq 1 10); do
+    if ss -tln | grep -Eq ":${NODE_API_PORT}[[:space:]]"; then
+      svc_ready="true"
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$svc_ready" == "true" ]]; then
+    log_ok "${svc_name} (v${latest_ver}) 已启动并监听端口 ${NODE_API_PORT}（面板可直接在线升级 Xray 核心）"
+  else
+    log_warn "${svc_name} 未在端口 ${NODE_API_PORT} 检测到监听，请检查: journalctl -u ${svc_name} -n 30"
   fi
 }
 

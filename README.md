@@ -93,10 +93,11 @@ cd vps-init
 5. **BBR + 按内存自适应 TCP 调优**：
    - 写入 `/etc/sysctl.d/zzz-99-tcp-tuning.conf`（`fq + bbr`、`tcp_mtu_probing`、`tcp_fastopen`、`ip_forward=1` 等）；
    - 按物理内存自动匹配 `rmem/wmem` 上限与连接队列（≤512MB → 8MB/2048，1GB → 16MB/4096，2GB → 32MB/8192，≥4GB → 64MB/16384）。
-6. **Docker 与 PasarGuard Node**：
+6. **Docker、PasarGuard Node 与宿主机管理服务**：
    - 安装 Docker Engine 与 Compose 插件，配置日志轮转（`max-size: 20m, max-file: 3`）；
    - 在 `/var/lib/pg-node/certs/` 生成 10 年自签 ECDSA 证书（SAN 含节点 IP + `localhost` + 可选域名）与随机 UUID `API_KEY`；
-   - 在 `/opt/pg-node/` 拉起 `pasarguard/node:latest`（`network_mode: host` + `cap_add: NET_ADMIN`）。
+   - 在 `/opt/pg-node/` 拉起 `pasarguard/node:latest`（`62050`，`network_mode: host` + `cap_add: NET_ADMIN`）；
+   - 安装 `pg-node` CLI 与 `pg-node-service`（`PasarGuard/node-serviced`，监听 `62051`），支持在 PasarGuard 面板直接在线升级 Xray 核心与远程重启节点。
 7. **PasarGuard 面板自动注册 Node & Host**：
    - 调用 `POST /api/node` 注册新节点并等待 3 秒回查连通状态（按名称/IP 幂等防重）；
    - 自动读取对应 Core 配置的入站 `tag`、`port`、`sni`，调用 `POST /api/host/` 创建客户端订阅条目（幂等防重）。
