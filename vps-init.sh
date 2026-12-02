@@ -763,8 +763,15 @@ register_node_in_panel() {
       usage_coefficient: $usage_coefficient,
       connection_type: $connection_type,
       server_ca: $server_ca,
+      keep_alive: 0,
       core_config_id: $core_config_id,
-      api_key: $api_key
+      api_key: $api_key,
+      data_limit: 0,
+      data_limit_reset_strategy: "no_reset",
+      reset_time: -1,
+      default_timeout: 10,
+      internal_timeout: 15,
+      proxy_url: null
     }')"
 
   # 幂等检查：若同名或同 IP 节点已存在，复用其 ID 并确保证书与 API_KEY 同步
